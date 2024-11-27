@@ -80,18 +80,30 @@ void DpdkClient::disconnect() {
 
 bool DpdkClient::isConnected() const { return mPortid; }
 
-bool DpdkClient::sendMessage(const void *data, size_t length) {
+bool DpdkClient::sendMulticastGooseMessage(const void *data, size_t length) {
   struct rte_mbuf *mbuf = rte_pktmbuf_alloc(mbuf_pool);
   if (mbuf == NULL) {
     LOG_ERR("Error with packet allocation");
     return false;
   }
-  // Fill the mbuf with data
-  char *rte_mbuf_data = rte_pktmbuf_mtod(mbuf, char *);
-  rte_memcpy(rte_mbuf_data, data, length);
+  // Prepare the Ethernet frame
+  struct rte_ether_hdr *eth_hdr =
+      rte_pktmbuf_mtod(mbuf, struct rte_ether_hdr *);
+  rte_eth_macaddr_get(mPortid, &eth_hdr->s_addr);
 
-  mbuf->pkt_len = length;
-  mbuf->data_len = length;
+  struct rte_ether_addr dst_mac = {
+      .addr_bytes = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff}};
+  rte_ether_addr_copy(&dst_mac, &eth_hdr->d_addr);
+  // Set EtherType to 0x88b8 (GOOSE)
+  eth_hdr->ether_type = rte_cpu_to_be_16(0x88b8);
+
+  // Copy the data payload
+  uint8_t *payload = (uint8_t *)(eth_hdr + 1);
+  rte_memcpy(payload, data, length);
+
+  // Set the packet length
+  mbuf->pkt_len = sizeof(struct rte_ether_hdr) + length;
+  mbuf->data_len = sizeof(struct rte_ether_hdr) + length;
 
   uint16_t nb_tx = rte_eth_tx_burst(mPortid, 0, &mbuf, 1);
   if (nb_tx < 1) {
@@ -100,27 +112,6 @@ bool DpdkClient::sendMessage(const void *data, size_t length) {
   }
   rte_pktmbuf_free(mbuf);
   return true;
-}
-
-bool DpdkClient::sendMulticastGooseMessage(const void *data, size_t length) {
-  bool success = false;
-  uint8_t out_data[14 + length];
-  // set dest mac adderss
-  out_data[0] = 0xff;
-  out_data[1] = 0xff;
-  out_data[2] = 0xff;
-  out_data[3] = 0xff;
-  out_data[4] = 0xff;
-  out_data[5] = 0xff;
-  memcpy(out_data + 6, mMacAddr, sizeof(mMacAddr));
-  // set ethertype =88b8
-  out_data[12] = 0x88;
-  out_data[13] = 0xb8;
-  // copy data data in out_data
-  memcpy(out_data + 14, data, length);
-  success = sendMessage(out_data, sizeof(out_data));
-
-  return success;
 }
 
 bool DpdkClient::doConnect(ICallbacksInterface *callbacks, int argc,
@@ -152,6 +143,13 @@ bool DpdkClient::doConnect(ICallbacksInterface *callbacks, int argc,
       if (rc != 0) {
         LOG_ERR("Error fetching reader thread name");
       }
+      struct sched_param sched_params;
+      sched_params.sched_priority = 91;
+      rc = pthread_setschedparam(mIReader.native_handle(), SCHED_FIFO,
+                                 &sched_params);
+      if (rc != 0) {
+        LOG_ERR("Error setting eth reader priority");
+      }
       success = true;
       mCallbacks->onConnected();
     }
@@ -162,18 +160,6 @@ bool DpdkClient::doConnect(ICallbacksInterface *callbacks, int argc,
 
 bool DpdkClient::inReceiveThread() const {
   return (std::this_thread::get_id() == mIReader.get_id());
-}
-
-std::string DpdkClient::stringToHex(const std::string &input) {
-  static const char hex_digits[] = "0123456789ABCDEF";
-
-  std::string output;
-  output.reserve(input.length() * 2);
-  for (unsigned char c : input) {
-    output.push_back(hex_digits[c >> 4]);
-    output.push_back(hex_digits[c & 15]);
-  }
-  return output;
 }
 
 void DpdkClient::receiveThread() {
@@ -197,6 +183,7 @@ void DpdkClient::receiveThread() {
   double elapsed_time_ns;
   double executionTime = 0;
   bool skip = true;
+  std::string out_str = "";
 
   while (!mGracefulShutdown && (mPortid != INVALID_PORT_ID || reconnect())) {
     while (!mGracefulShutdown) {
@@ -244,6 +231,13 @@ void DpdkClient::receiveThread() {
             if (type == VALID_ETHER_TYPE_MAGIC) {
               t_start = std::chrono::high_resolution_clock::now();
               goose_packet_counter++;
+
+              out_str = std::string("Reaction GOOSE Magic Payload Count=") +
+                        std::to_string(goose_packet_counter);
+              if (!sendMulticastGooseMessage(out_str.c_str(),
+                                             out_str.length())) {
+                LOG_ERR("unable to send goose packet");
+              }
 
               t_end = std::chrono::high_resolution_clock::now();
               elapsed_time_us =
@@ -451,7 +445,7 @@ bool DpdkClient::tryConnect(int argc, char **argv, bool suppressErrorLogs) {
   // Display the port MAC address
   printMacAddress(portid);
   rte_eth_link_get_nowait(portid, &link);
-  rte_delay_us_sleep(5*RTE_DURATION_SEC);
+  rte_delay_us_sleep(5 * RTE_DURATION_SEC);
 
   while (link.link_status != 1) {
     rte_eth_link_get_nowait(portid, &link);

@@ -6,22 +6,21 @@
 #ifndef ETH_READER_H
 #define ETH_READER_H
 
-#include "config.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
 
-#define INVALID_PORT_ID (-1)
+#include "config.h"
 
+#define INVALID_PORT_ID (-1)
 // DPDK
 #define RX_RING_SIZE 128
 #define TX_RING_SIZE 128
 #define NUM_MBUFS 8191
 #define MBUF_CACHE_SIZE 250
 #define BURST_SIZE 128
-
 #define RTE_DURATION_SEC 1000000
 #define MAX_BYPASS_LATENCY 500
 #define READER_THREAD_PERIOD 1000000.00
@@ -89,15 +88,6 @@ public:
    */
   bool isConnected() const;
 
-  /**
-   * Send a message over the ethernet. Safe to call from any thread.
-   *
-   * @param data Buffer containing message data
-   * @param length Size of the message to send in bytes
-   *
-   * @return true if the message was successfully sent
-   */
-  bool sendMessage(const void *data, size_t length);
   bool sendMulticastGooseMessage(const void *data, size_t length);
 
 private:
@@ -131,7 +121,6 @@ private:
   bool receiveThreadRunning() const;
   bool reconnect();
   bool tryConnect(int argc, char **argv, bool suppressErrorLogs = false);
-  std::string stringToHex(const std::string &input);
 };
 
 #endif /* ETH_READER_H */
