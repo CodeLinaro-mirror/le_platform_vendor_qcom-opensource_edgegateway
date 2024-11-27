@@ -171,18 +171,11 @@ void Decoder::enqueueEthernetData(
     uint8_t *data, size_t length,
     std::chrono::high_resolution_clock::time_point timestamp) {
 
-  mQueueMtx[mCurrQIdxEnq].lock();
-  int tempQIdx = mCurrQIdxEnq;
-  while (mEthernetQueue[mCurrQIdxEnq].size() >= MAX_QUEUE_SIZE) {
+  std::unique_lock<std::mutex> _lk(mQueueMtx);
+  while (mEthernetQueue.size() >= MAX_QUEUE_SIZE) {
     LOG_TRACE("executeThread(): Waiting to dequeue");
-    mQueueMtx[mCurrQIdxEnq].unlock();
-    mCurrQIdxEnq++;
-    if (mCurrQIdxEnq == MAX_NUM_QUEUE) {
-      mCurrQIdxEnq = mCurrQIdxEnq % MAX_NUM_QUEUE;
-    }
-    LOG_TRACE("ethQ idx " << mCurrQIdxEnq
-                          << "  size: " << mEthernetQueue[mCurrQIdxEnq].size());
-    mQueueMtx[mCurrQIdxEnq].lock();
+    mIsReaderWaiting = true;
+    mDequeueCond.wait(_lk);
   }
   buffer *buf = new buffer;
   buf->data = new uint8_t[length + 1];
@@ -194,10 +187,10 @@ void Decoder::enqueueEthernetData(
   buf->t = timestamp;
   memcpy(buf->data, data, length);
 
-  mEthernetQueue[mCurrQIdxEnq].push(buf);
+  mEthernetQueue.push(buf);
   mEnqueued = true;
 
-  mQueueMtx[mCurrQIdxEnq].unlock();
+  _lk.unlock();
 
   mEnqueueCond.notify_all();
 }
@@ -216,21 +209,22 @@ void Decoder::executeThread() {
   while (mAlive) {
     decoderOut out;
 
-    mQueueMtx[mCurrQIdxDeq].lock();
-    while (mEthernetQueue[mCurrQIdxDeq].empty()) {
-      mQueueMtx[mCurrQIdxDeq].unlock();
-      mCurrQIdxDeq++;
-      if (mCurrQIdxDeq == MAX_NUM_QUEUE) {
-        mCurrQIdxDeq = mCurrQIdxDeq % MAX_NUM_QUEUE;
-      }
-      mQueueMtx[mCurrQIdxDeq].lock();
+    std::unique_lock<std::mutex> _lk(mQueueMtx);
+    while (mEthernetQueue.empty()) {
+      mEnqueueCond.wait(_lk, [this]() { return mEnqueued.load(); });
+      mEnqueued = false;
     }
 
-    if (!mEthernetQueue[mCurrQIdxDeq].empty()) {
+    if (!mEthernetQueue.empty()) {
       start = std::chrono::high_resolution_clock::now();
-      ethData = mEthernetQueue[mCurrQIdxDeq].front();
-      mEthernetQueue[mCurrQIdxDeq].pop();
-      mQueueMtx[mCurrQIdxDeq].unlock();
+      ethData = mEthernetQueue.front();
+      mEthernetQueue.pop();
+
+      _lk.unlock();
+      if (mIsReaderWaiting && mEthernetQueue.size() < (MAX_QUEUE_SIZE - NUM_PKTS_POP_WHEN_FULL)) {
+        mIsReaderWaiting = false;
+        mDequeueCond.notify_all();
+      }
 
       decode(ethData, out);
 
@@ -273,7 +267,7 @@ void Decoder::executeThread() {
       delete ethData;
       ethData = NULL;
     } else {
-      mQueueMtx[mCurrQIdxDeq].unlock();
+      _lk.unlock();
     }
 
     #ifdef DEBUG

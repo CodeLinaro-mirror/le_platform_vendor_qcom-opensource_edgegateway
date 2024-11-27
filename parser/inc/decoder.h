@@ -30,9 +30,8 @@
 #define TAG_ASDU_CONFREV 0x83
 #define TAG_ASDU_SMPSYNCH 0x85
 #define TAG_ASDU_PHSMEAS1 0x87
-
-#define MAX_QUEUE_SIZE 42
-#define MAX_NUM_QUEUE 10
+#define MAX_QUEUE_SIZE 4000
+#define NUM_PKTS_POP_WHEN_FULL 5
 
 typedef struct {
   uint8_t *data;
@@ -50,12 +49,12 @@ typedef struct decoderOut {
 
 class Decoder {
 private:
-  std::queue<buffer *> mEthernetQueue[MAX_NUM_QUEUE];
+  std::queue<buffer *> mEthernetQueue;
   int mCurrQIdxEnq;
   int mCurrQIdxDeq;
   std::condition_variable mEnqueueCond;
   std::condition_variable mDequeueCond;
-  std::mutex mQueueMtx[MAX_NUM_QUEUE];
+  std::mutex mQueueMtx;
   std::atomic<bool> mEnqueued;
   std::atomic<bool> mDequeued;
   bool mIsReaderWaiting;
